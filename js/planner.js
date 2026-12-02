@@ -67,10 +67,14 @@ export function makeRanker(data, rank, absent, excludeRequest, dual = DUAL_DEFAU
   const leaves = rank.leaves || [];
   const onLeave = (n, date, p) => {
     if (n === absent) return 'ลา/ไม่อยู่';
-    if (recs.some((r) => r.a === n && r.d === date && r.p === p && r.lt !== SWAP)
-      || reqs.some((q) => q.t === n && q.from <= date && date <= q.to && (!q.periods?.length || q.periods.includes(p)))) return 'ลา/ไม่อยู่';
+    // บอกที่มาด้วย เพื่อให้รู้ว่าต้องไปยกเลิก/ลบที่ไหนถ้าครูไม่ได้ลาแล้ว
+    const span = (x) => (x.from === x.to ? thDate(x.from) : `${thDate(x.from)} – ${thDate(x.to)}`);
     const l = leaves.find((x) => x.t === n && x.from <= date && date <= x.to);
-    return l ? (l.h ? `ลาครึ่งวัน${l.h === 'am' ? 'เช้า' : 'บ่าย'}` : 'ลา/ไม่อยู่') : '';
+    if (l) return `${l.h ? `ลาครึ่งวัน${l.h === 'am' ? 'เช้า' : 'บ่าย'}` : 'ลา/ไม่อยู่'} (ทะเบียนการลา ${span(l)})`;
+    const q = reqs.find((x) => x.t === n && x.from <= date && date <= x.to && (!x.periods?.length || x.periods.includes(p)));
+    if (q) return `ลา/ไม่อยู่ (คำขอลา ${span(q)})`;
+    if (recs.some((r) => r.a === n && r.d === date && r.p === p && r.lt !== SWAP)) return 'ลา/ไม่อยู่ (มีรายการสอนแทนคาบนี้ที่ครูคนนี้เป็นผู้ลา)';
+    return '';
   };
 
   // ห้องของคาบที่ครู a ลา (หาจากตารางสอน เพราะข้อมูลจัดอันดับไม่มีชั้นเรียน)
