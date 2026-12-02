@@ -211,6 +211,36 @@ await t('ผู้ดูแลตั้งรหัสผ่านใหม่�
   await sys(`update public.sub_users set role = 'requester', duties = '{}' where user_id = $1`, [U.other]);
 });
 
+await t('รอบ 13: ผอ. ไม่อนุญาตใบลา -> ยกเลิกคำขอ + ลบรายการสอนแทน (ใบลายังเป็น "ไม่อนุญาต")', async () => {
+  const A = day(30); const B = day(31);
+  const [r] = await as('ka', 'select public.sub_submit_request($1, $2) j', [{ ...req, date_from: A, date_to: B }, JSON.stringify([row(A, 1, 'ครูข'), row(B, 1, 'ครูค')])]);
+  const id = r.j.id;
+  const [{ id: lv }] = await sys('select id from public.sub_leaves where request_id = $1', [id]);
+  await sys(`update public.sub_users set duties = '{director}' where user_id = $1`, [U.other]);
+  await clearNotifs();
+  await as('other', 'select public.sub_leave_decide($1, $2, $3)', [lv, 'rejected', '']);
+  await sys(`update public.sub_users set duties = '{}' where user_id = $1`, [U.other]);
+  assert.equal((await recsOf(id)).length, 0, 'ลบรายการสอนแทน');
+  assert.equal((await sys('select status from public.sub_requests where id = $1', [id]))[0].status, 'cancelled');
+  assert.equal((await sys('select status from public.sub_leaves where id = $1', [lv]))[0].status, 'rejected', 'ไม่ถูกเขียนทับเป็นยกเลิก');
+  assert.ok((await notifs('kb')).some((x) => x.kind === 'sub_cancelled'), 'แจ้งยกเลิกครูสอนแทน');
+});
+
+await t('รอบ 13: ย่นช่วงวันใบลา -> ลบเฉพาะวันที่ตัดออก · ไม่แตะแลกคาบ/วันที่มีใบลาอื่นครอบ · ลบใบลา -> ลบที่เหลือ', async () => {
+  const [A, B, C] = [day(40), day(41), day(42)];
+  const ins = (d, p, extra = '') => sys(`insert into public.sub_records (sub_date, academic_year, term, period, absent_teacher, leave_type, substitute_teacher, source)
+    values ($1, 2569, 2, $2, 'ครูก', ${extra ? `'${extra}'` : `'ลากิจ'`}, 'ครูข', 'assist')`, [d, p]);
+  await ins(A, 1); await ins(B, 1); await ins(B, 2, 'แลกคาบ'); await ins(C, 1);
+  const [{ id: lv }] = await sys(`insert into public.sub_leaves (teacher_name, leave_type, date_from, date_to, status) values ('ครูก', 'ลากิจ', $1, $2, 'approved') returning id`, [A, C]);
+  await sys(`insert into public.sub_leaves (teacher_name, leave_type, date_from, date_to, status) values ('ครูก', 'ลาป่วย', $1, $1, 'approved')`, [C]);
+  const left = async () => (await sys(`select sub_date::text d, period p from public.sub_records where absent_teacher = 'ครูก' and sub_date between $1 and $2 order by 1, 2`, [A, C]))
+    .map((x) => `${x.d}/${x.p}`);
+  await sys('update public.sub_leaves set date_to = $1 where id = $2', [A, lv]);
+  assert.deepEqual(await left(), [`${A}/1`, `${B}/2`, `${C}/1`], 'ลบ B คาบ 1 · คงแลกคาบ · คง C (มีใบลาป่วยครอบ)');
+  await sys('delete from public.sub_leaves where id = $1', [lv]);
+  assert.deepEqual(await left(), [`${B}/2`, `${C}/1`]);
+});
+
 await t('รัน schema.sql ซ้ำได้แม้มีครูสอนแทน 2 ห้องในคาบเดียวกัน (คาบคู่)', async () => {
   await sys(`insert into public.sub_records (sub_date, academic_year, term, period, absent_teacher, substitute_teacher, note, source)
              values ($1, 2569, 2, 3, 'ครูก', 'ครูค', '', 'manual'), ($1, 2569, 2, 3, 'ครูง', 'ครูค', 'คาบคู่ ทดสอบ', 'manual')`, [day(2)]);

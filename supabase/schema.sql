@@ -1249,3 +1249,55 @@ begin
 end $$;
 revoke execute on function public.sub_admin_set_password(uuid, text) from public, anon;
 grant execute on function public.sub_admin_set_password(uuid, text) to authenticated;
+
+-- =====================================================================
+--  รอบ 13: ลบ / ไม่อนุญาต / ยกเลิก / ย่นช่วงวันของใบลา -> คืนชื่อครูให้รับสอนแทนได้
+--  ตัวช่วยจัดถือว่าครู "ลา/ไม่อยู่" จาก ทะเบียนการลา + คำขอที่ยังมีผล + รายการสอนแทนที่ครูคนนั้นเป็นผู้ลา
+--  เดิมเปลี่ยนเฉพาะทะเบียนการลา คำขอ/รายการสอนแทนจึงค้าง (ชื่อครูไม่กลับมา) — trigger นี้ตามเก็บให้ตรงกัน
+--  · คำขอที่ผูกไว้: ใบลาไม่มีผลแล้ว = ยกเลิกคำขอ · ยังมีผล = ปรับครู/ช่วงวันของคำขอตามใบลา
+--  · ลบรายการสอนแทนในวันที่ไม่ได้ลาแล้ว (แจ้งยกเลิกครูสอนแทนผ่าน trigger sub_records_notify เดิม)
+--    ไม่แตะ "แลกคาบ" · รายการของคำขออื่น · วันที่ยังมีใบลาอื่นของครูคนเดียวกันครอบอยู่
+-- =====================================================================
+create or replace function public.sub_leaves_release() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  still_on boolean := tg_op = 'UPDATE' and new.status in ('pending','approved');
+  same_t   boolean := still_on and new.teacher_name = old.teacher_name;
+begin
+  if old.status not in ('pending','approved') then return null; end if;
+  if same_t and new.date_from <= old.date_from and new.date_to >= old.date_to then return null; end if;   -- ช่วงใหม่ยังครอบช่วงเดิม
+  if old.request_id is not null then
+    if still_on then
+      update public.sub_requests set teacher_name = new.teacher_name, date_from = new.date_from, date_to = new.date_to
+       where id = old.request_id and status in ('pending','approved')
+         and (teacher_name, date_from, date_to) is distinct from (new.teacher_name, new.date_from, new.date_to);
+    else
+      update public.sub_requests set status = 'cancelled' where id = old.request_id and status in ('pending','approved');
+    end if;
+  end if;
+  delete from public.sub_records r
+   where r.absent_teacher = old.teacher_name and r.sub_date between old.date_from and old.date_to
+     and not (same_t and r.sub_date between new.date_from and new.date_to)
+     and r.leave_type <> 'แลกคาบ'
+     and (r.request_id is null or r.request_id is not distinct from old.request_id)
+     and not exists (select 1 from public.sub_leaves o
+                      where o.id <> old.id and o.teacher_name = old.teacher_name and o.status in ('pending','approved')
+                        and r.sub_date between o.date_from and o.date_to);
+  return null;
+end $$;
+drop trigger if exists sub_leaves_release on public.sub_leaves;
+create trigger sub_leaves_release after update or delete on public.sub_leaves for each row execute function public.sub_leaves_release();
+
+-- คำขอ -> ทะเบียน: ยกเลิกคำขอแล้วยกเลิกเฉพาะใบลาที่ยังมีผล (ใบลาที่ ผอ. ไม่อนุญาตคงสถานะ "ไม่อนุญาต" ไว้)
+create or replace function public.sub_leave_sync() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if tg_op = 'INSERT' then
+    insert into public.sub_leaves (teacher_name, leave_type, date_from, date_to, reason, contact, status, request_id, created_by)
+    values (new.teacher_name, new.leave_type, new.date_from, new.date_to, new.reason, new.contact, 'approved', new.id, new.requested_by)
+    on conflict (request_id) where request_id is not null do nothing;
+  elsif new.status = 'cancelled' and old.status <> 'cancelled' then
+    update public.sub_leaves set status = 'cancelled' where request_id = new.id and status in ('pending','approved');
+  end if;
+  return null;
+end $$;

@@ -38,7 +38,7 @@ export async function render(el, ctx) {
   const run = async (fn, msg) => { try { await q(fn); toast(msg); render(el, ctx); } catch (e) { toast(e.message, 'err'); } };
   $$('[data-ok]', el).forEach((b) => b.addEventListener('click', () => run(sb.rpc('sub_leave_decide', { p_id: b.dataset.ok, p_status: 'approved', p_note: '' }), 'อนุญาตแล้ว')));
   $$('[data-no]', el).forEach((b) => b.addEventListener('click', async () => {
-    const r = await modal('ไม่อนุญาต', '<label>เหตุผล/หมายเหตุถึงผู้ลา<input name="note" maxlength="300"></label>', { okText: 'ไม่อนุญาต' });
+    const r = await modal('ไม่อนุญาต', '<label>เหตุผล/หมายเหตุถึงผู้ลา<input name="note" maxlength="300"></label><p class="g-sub">คำขอลาและรายการสอนแทนของใบลานี้จะถูกยกเลิก (แจ้งครูสอนแทน)</p>', { okText: 'ไม่อนุญาต' });
     if (r) run(sb.rpc('sub_leave_decide', { p_id: b.dataset.no, p_status: 'rejected', p_note: (r.note || '').trim() }), 'บันทึกว่าไม่อนุญาตแล้ว');
   }));
   $$('[data-pform]', el).forEach((b) => b.addEventListener('click', () => printLeaveOf(list.find((l) => l.id === b.dataset.pform), me)));

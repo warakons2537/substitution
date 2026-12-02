@@ -6,6 +6,7 @@ import { realTeachers } from '../timetable.js';
 import { loadRules, countDays, usage, fiscalYear, fiscalRange, fmtDays, roundUsage, nonLeaveSet } from '../leaves.js';
 import { EVAL_LIMIT } from '../config.js';
 import { printLeaveForm, LEAVE_FORM_TYPES } from '../print.js';
+import { SWAP } from '../planner.js';
 
 const NAME_KEY = 'wlsub-leave-filter';
 
@@ -92,8 +93,18 @@ export async function render(el, ctx) {
   $$('[data-pform]', el).forEach((b) => b.addEventListener('click', () => printLeaveOf(all.find((l) => l.id === b.dataset.pform), me)));
   $$('[data-edit]', el).forEach((b) => b.addEventListener('click', () => edit(all.find((l) => l.id === b.dataset.edit))));
   $$('[data-del]', el).forEach((b) => b.addEventListener('click', async () => {
-    if (!(await confirmBox('ลบรายการลานี้?'))) return;
-    try { await q(sb.from('sub_leaves').delete().eq('id', b.dataset.del)); toast('ลบแล้ว'); render(el, ctx); } catch (e) { toast(e.message, 'err'); }
+    const l = all.find((x) => x.id === b.dataset.del);
+    try {
+      // ครูยังถูกนับว่า "ลา/ไม่อยู่" จากคำขอที่ผูกไว้และรายการสอนแทนที่ครูคนนี้เป็นผู้ลา → ต้องเอาออกด้วยจึงจะคืนชื่อให้รับสอนแทนได้
+      const subs = await linkedSubs(l);
+      const extra = [l.request_id ? 'ยกเลิกคำขอลาที่ผูกไว้' : '', subs.length ? `ลบรายการสอนแทน ${subs.length} คาบ (แจ้งครูสอนแทนว่ายกเลิก)` : ''].filter(Boolean);
+      if (!(await confirmBox(`ลบรายการลานี้?${extra.length ? ` ระบบจะ${extra.join(' และ')}ด้วย เพื่อคืนชื่อ ${l.teacher_name} ให้รับสอนแทนได้` : ''}`))) return;
+      if (l.request_id) await q(sb.rpc('sub_cancel_request', { p_id: l.request_id })).catch((e) => { if (!/ยกเลิกคำขอนี้ไม่ได้/.test(e.message)) throw e; });
+      const left = subs.filter((r) => !l.request_id || r.request_id !== l.request_id).map((r) => r.id);
+      if (left.length) await q(sb.from('sub_records').delete().in('id', left));
+      await q(sb.from('sub_leaves').delete().eq('id', l.id));
+      toast('ลบแล้ว'); render(el, ctx);
+    } catch (e) { toast(e.message, 'err'); }
   }));
 
   async function edit(l) {
@@ -109,7 +120,8 @@ export async function render(el, ctx) {
       <label class="chk"><input type="checkbox" name="has_cert" ${v.has_cert ? 'checked' : ''}> มีใบรับรองแพทย์</label>
       <label>หมายเหตุ<input name="note" maxlength="300" value="${esc(v.note || '')}"></label>
       ${hr ? `<label>สถานะ<select name="status">${opts(Object.entries(LEAVE_STATUS), v.status)}</select></label>` : ''}
-      <p class="note" id="lv-prev" style="display:block"></p>`, { okText: 'บันทึก' });
+      <p class="note" id="lv-prev" style="display:block"></p>
+      ${l ? '<p class="g-sub">ถ้าย่นช่วงวัน เปลี่ยนครู หรือเปลี่ยนสถานะเป็นไม่อนุญาต/ยกเลิก ระบบจะลบรายการสอนแทนในวันที่ไม่ได้ลาแล้ว (แจ้งครูสอนแทนว่ายกเลิก) เพื่อคืนชื่อครูให้รับสอนแทนได้</p>' : ''}`, { okText: 'บันทึก' });
     setTimeout(() => {
       const f = $('.modal-wrap form'); if (!f) return;
       const fx = (n) => f.elements[n];
@@ -147,4 +159,15 @@ export async function printLeaveOf(l, me) {
     const prof = own ? me : (profs.find((p) => p.teacher_name === l.teacher_name) || {});
     await printLeaveForm(history.find((x) => x.id === l.id) || l, prof, history);
   } catch (e) { toast(e.message, 'err'); }
+}
+
+/** รายการสอนแทนที่ครูคนนี้เป็นผู้ลาในช่วงของใบลา l (ไม่รวมแลกคาบ · คำขออื่น · วันที่ยังมีใบลาอื่นครอบอยู่) */
+async function linkedSubs(l) {
+  const [recs, others] = await Promise.all([
+    q(sb.from('sub_records').select('id,sub_date,request_id,leave_type').eq('absent_teacher', l.teacher_name).gte('sub_date', l.date_from).lte('sub_date', l.date_to)),
+    q(sb.from('sub_leaves').select('id,date_from,date_to').eq('teacher_name', l.teacher_name).in('status', ['pending', 'approved'])
+      .neq('id', l.id).lte('date_from', l.date_to).gte('date_to', l.date_from)),
+  ]);
+  return recs.filter((r) => r.leave_type !== SWAP && (!r.request_id || r.request_id === l.request_id)
+    && !others.some((o) => o.date_from <= r.sub_date && r.sub_date <= o.date_to));
 }
