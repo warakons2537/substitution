@@ -1301,3 +1301,63 @@ begin
   end if;
   return null;
 end $$;
+
+-- =====================================================================
+--  รอบ 14: แก้ประเภทการลาของรายการสอนแทนที่บันทึกแล้ว (ฝ่ายวิชาการ/ผู้ดูแล) ให้ทั้งชุดตรงกัน
+--  sub_records_set_type(ids, ประเภท, ทั้งชุด)
+--  · ทั้งชุด = false: เปลี่ยนเฉพาะรายการที่เลือก
+--  · ทั้งชุด = true : การลาครั้งเดียวกันเปลี่ยนตามกันหมด — คำขอลาที่ผูกไว้ · ใบลาในทะเบียนที่ครอบวันนั้น (ยังมีผล)
+--                     · ทุกคาบของคำขอ/ช่วงวันของใบลาเหล่านั้น (จำนวนวันลาคำนวณใหม่ตามประเภท)
+--  · ไม่แตะรายการ "แลกคาบ" · คืนจำนวนรายการสอนแทนที่เปลี่ยน
+-- =====================================================================
+-- ทะเบียนการลา: เมื่อระบบปรับตาม (wlsub.sync = on) ไม่ตั้งสถานะใหม่ตามโหมดการอนุญาต (เดิมตั้งเมื่อผู้แก้ไม่ใช่งานบุคคล/ผอ.)
+create or replace function public.sub_leaves_before() returns trigger language plpgsql as $$
+begin
+  new.days := public.sub_leave_days(new.date_from, new.date_to, new.leave_type, new.half);
+  new.updated_at := now();
+  if auth.uid() is not null and not (public.sub_is_hr() or public.sub_is_director()) and new.status <> 'cancelled'
+     and coalesce(current_setting('wlsub.sync', true), '') <> 'on' then
+    new.status := case when public.sub_leave_mode(new.leave_type) = 'director' then 'pending' else 'approved' end;
+    if tg_op = 'UPDATE' then new.signed_at := old.signed_at; new.checked_at := old.checked_at; new.checked_by := old.checked_by;
+      new.decided_at := old.decided_at; new.decided_by := old.decided_by; new.decision_note := old.decision_note; end if;
+  end if;
+  return new;
+end $$;
+
+create or replace function public.sub_records_set_type(p_ids uuid[], p_type text, p_all boolean default true) returns int
+language plpgsql security definer set search_path = public as $$
+declare lv uuid[]; rq uuid[]; n int;
+begin
+  if not public.sub_is_staff() then raise exception 'permission denied'; end if;
+  if p_type = 'แลกคาบ' or not (p_type = 'ไม่ระบุ' or exists (select 1 from public.sub_leave_types where leave_type = p_type)) then
+    raise exception 'ประเภทการลาไม่ถูกต้อง: %', p_type;
+  end if;
+  perform set_config('wlsub.sync', 'on', true);
+  if not p_all then
+    update public.sub_records set leave_type = p_type, updated_at = now()
+     where id = any(p_ids) and leave_type <> 'แลกคาบ' and leave_type <> p_type;
+    get diagnostics n = row_count;
+    return n;
+  end if;
+  -- ใบลาที่ยังมีผลซึ่งผูกกับคำขอของรายการ หรือครอบวันของรายการ (ครูคนเดียวกัน)
+  select coalesce(array_agg(distinct l.id), '{}') into lv
+    from public.sub_records r join public.sub_leaves l
+      on l.status in ('pending','approved')
+     and ((r.request_id is not null and l.request_id = r.request_id)
+          or (l.teacher_name = r.absent_teacher and r.sub_date between l.date_from and l.date_to))
+   where r.id = any(p_ids) and r.leave_type <> 'แลกคาบ';
+  select coalesce(array_agg(distinct x), '{}') into rq from (
+    select request_id x from public.sub_records where id = any(p_ids) and leave_type <> 'แลกคาบ' and request_id is not null
+    union select request_id from public.sub_leaves where id = any(lv) and request_id is not null) s;
+  update public.sub_records r set leave_type = p_type, updated_at = now()
+   where r.leave_type <> 'แลกคาบ' and r.leave_type <> p_type
+     and (r.id = any(p_ids) or r.request_id = any(rq)
+          or exists (select 1 from public.sub_leaves l where l.id = any(lv)
+                      and l.teacher_name = r.absent_teacher and r.sub_date between l.date_from and l.date_to));
+  get diagnostics n = row_count;
+  update public.sub_requests set leave_type = p_type where id = any(rq) and leave_type <> p_type;
+  update public.sub_leaves   set leave_type = p_type where id = any(lv) and leave_type <> p_type;
+  return n;
+end $$;
+revoke execute on function public.sub_records_set_type(uuid[], text, boolean) from public, anon;
+grant execute on function public.sub_records_set_type(uuid[], text, boolean) to authenticated;

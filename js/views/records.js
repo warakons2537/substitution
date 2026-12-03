@@ -1,6 +1,6 @@
 // ฝ่ายวิชาการ: บันทึกการสอนแทนด้วยมือ + รายการที่บันทึกแล้ว (แก้ไข/ลบ)
-import { $, $$, esc, opts, toast, todayISO, thDate, thDay, dowIndex , confirmBox } from '../util.js';
-import { sb, q, rankData } from '../db.js';
+import { $, $$, esc, opts, toast, todayISO, thDate, thDay, dowIndex, confirmBox, modal } from '../util.js';
+import { sb, q, rankData, rpcOr } from '../db.js';
 import { loadRules } from '../leaves.js';
 import { realTeachers, gradeLabel, slotsOf } from '../timetable.js';
 import { SWAP } from '../planner.js';
@@ -13,6 +13,18 @@ const WINFO = 'ครูคนที่ 2 ไปสอนคาบของค�
 async function delRows(query, n) {
   const gone = await q(query.select('id'));
   if (gone.length < n) throw new Error('ลบไม่สำเร็จ — ยังไม่ได้รัน SQL รอบ 9 (supabase/schema.sql) หรือไม่มีสิทธิ์ลบ');
+}
+
+const ALL_TXT = 'เปลี่ยนทั้งชุด: ทุกคาบของการลาครั้งเดียวกัน + คำขอลา + ทะเบียนการลาที่ครอบวันนั้น';
+
+/** เปลี่ยนประเภทการลาของรายการสอนแทน (SQL รอบ 14) · ยังไม่รัน: เปลี่ยนเฉพาะที่เลือก */
+async function setType(ids, type, all) {
+  let partial = false;
+  const n = await rpcOr('sub_records_set_type', { p_ids: ids, p_type: type, p_all: all }, async () => {
+    partial = all;
+    return (await q(sb.from('sub_records').update({ leave_type: type }).in('id', ids).neq('leave_type', SWAP).select('id'))).length;
+  });
+  toast(`เปลี่ยนประเภทการลาแล้ว ${n} คาบ${partial ? ' (เฉพาะที่เลือก — ยังไม่ได้รัน SQL รอบ 14 จึงยังไม่ปรับคำขอ/ทะเบียนการลา)' : ''}`);
 }
 
 export async function render(el, ctx) {
@@ -64,6 +76,7 @@ export async function render(el, ctx) {
       <label>วิชา<input name="subject"></label>
       <label>ครูสอนแทน<select name="substitute_teacher"><option value="">ไม่ต้องสอนแทน</option>${opts(teachers)}</select></label>
       <label>หมายเหตุ<input name="note" maxlength="200"></label>
+      <label class="chk span-all" id="m-all-wrap" hidden><input type="checkbox" name="type_all" checked> ${ALL_TXT} (เมื่อเปลี่ยนประเภทการลา)</label>
       <datalist id="m-grades">${opts(tt.data.grades)}</datalist>
       <div class="g-actions"><button type="button" class="g-btn g-btn-line" id="m-clear">ล้างฟอร์ม</button>
         <button class="g-btn" type="submit">บันทึก</button></div>
@@ -90,7 +103,7 @@ export async function render(el, ctx) {
             ${admin ? `<button class="g-btn g-btn-line g-btn-sm g-danger" type="button" data-del="${r.id}">ลบ</button>` : ''}</td></tr>`).join('')}
       </tbody></table></div><div class="g-card-h g-foot"><span class="g-sub">รวม ${list.length} คาบ</span>
       </div>` : '<p class="g-empty">ยังไม่มีรายการในเดือนนี้</p>'}</section>
-    ${admin && list.length ? bulkBar('mb', '<button class="g-btn g-btn-line g-danger" type="button" id="m-del-sel">ลบรายการที่เลือก</button>') : ''}</div>`;
+    ${admin && list.length ? bulkBar('mb', '<button class="g-btn g-btn-line" type="button" id="m-type-sel">เปลี่ยนประเภทการลา</button> <button class="g-btn g-btn-line g-danger" type="button" id="m-del-sel">ลบรายการที่เลือก</button>') : ''}</div>`;
 
   const f = $('#m-form', el);
   const set = (n, v) => { f.elements[n].value = v ?? ''; };
@@ -100,7 +113,7 @@ export async function render(el, ctx) {
     const s = tt.data.slots.find((x) => x.d === d && x.p === +f.elements.period.value && x.teachers.includes(f.elements.absent_teacher.value));
     if (s) { set('grade', gradeLabel(s)); set('subject', s.subject); }
   }));
-  $('#m-clear', el).addEventListener('click', () => { f.reset(); set('id', ''); $('#m-title', el).textContent = 'บันทึกด้วยมือ'; });
+  $('#m-clear', el).addEventListener('click', () => { f.reset(); set('id', ''); $('#m-all-wrap', el).hidden = true; $('#m-title', el).textContent = 'บันทึกด้วยมือ'; });
   $('#m-month', el).addEventListener('change', (e) => { sessionStorage.setItem('wlsub-month', e.target.value || todayISO().slice(0, 7)); render(el, ctx); });
 
   f.addEventListener('submit', async (e) => {
@@ -120,8 +133,14 @@ export async function render(el, ctx) {
     }
     if (warn.length && !(await ask(warn))) return;
     try {
-      if (v.id) await q(sb.from('sub_records').update(row).eq('id', v.id));
-      else await q(sb.from('sub_records').insert({ ...row, academic_year: tt.academic_year, term: tt.term, status: 'confirmed', source: 'manual' }));
+      const old = v.id && list.find((x) => x.id === v.id);
+      if (old) {
+        // เปลี่ยนประเภทการลา (ไม่ใช่แลกคาบ) ผ่านฟังก์ชันในฐานข้อมูล เพื่อให้คำขอ/ทะเบียนการลา/คาบอื่นของการลาครั้งเดียวกันตรงกัน
+        const viaRpc = old.leave_type !== row.leave_type && ![old.leave_type, row.leave_type].includes(SWAP);
+        const upd = viaRpc ? { ...row, leave_type: old.leave_type } : row;
+        if (!(await q(sb.from('sub_records').update(upd).eq('id', v.id).select('id'))).length) throw new Error('บันทึกไม่สำเร็จ — ไม่มีสิทธิ์แก้รายการนี้');
+        if (viaRpc) { await setType([v.id], row.leave_type, v.type_all === 'on'); render(el, ctx); return; }
+      } else await q(sb.from('sub_records').insert({ ...row, academic_year: tt.academic_year, term: tt.term, status: 'confirmed', source: 'manual' }));
       toast('บันทึกแล้ว'); render(el, ctx);
     } catch (err) { toast(err.message, 'err'); }
   });
@@ -159,6 +178,7 @@ export async function render(el, ctx) {
   $$('[data-edit]', el).forEach((b) => b.addEventListener('click', () => {
     const r = list.find((x) => x.id === b.dataset.edit);
     ['id', 'sub_date', 'period', 'absent_teacher', 'leave_type', 'grade', 'subject', 'substitute_teacher', 'note'].forEach((n) => set(n, r[n]));
+    $('#m-all-wrap', el).hidden = r.leave_type === SWAP;
     $('#m-title', el).textContent = 'แก้ไขรายการ';
     f.scrollIntoView({ behavior: 'smooth' });
   }));
@@ -172,6 +192,15 @@ export async function render(el, ctx) {
   $('#mb-clear', el)?.addEventListener('click', () => { $$('.m-pick, #m-all', el).forEach((c) => { c.checked = false; }); sync(); });
   $('#m-all', el)?.addEventListener('change', (e) => { $$('.m-pick', el).forEach((c) => { c.checked = e.target.checked; }); sync(); });
   $$('.m-pick', el).forEach((c) => c.addEventListener('change', sync));
+  $('#m-type-sel', el)?.addEventListener('click', async () => {
+    const ids = picks().filter((id) => list.find((x) => x.id === id)?.leave_type !== SWAP);
+    if (!ids.length) { toast('รายการแลกคาบเปลี่ยนประเภทไม่ได้', 'err'); return; }
+    const r = await modal(`เปลี่ยนประเภทการลา (${ids.length} คาบ)`, `<label>ประเภทการลา<select name="leave_type">${opts(types)}</select></label>
+      <label class="chk"><input type="checkbox" name="all" checked> ${ALL_TXT}</label>
+      <p class="g-sub">รายการแลกคาบที่เลือกไว้จะไม่ถูกเปลี่ยน</p>`, { okText: 'เปลี่ยน' });
+    if (!r) return;
+    try { await setType(ids, r.leave_type, r.all === 'on'); render(el, ctx); } catch (err) { toast(err.message, 'err'); }
+  });
   $('#m-del-sel', el)?.addEventListener('click', async () => {
     const ids = picks();
     if (!ids.length || !(await confirmBox(`ลบ ${ids.length} รายการที่เลือก?`))) return;

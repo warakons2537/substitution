@@ -241,6 +241,29 @@ await t('รอบ 13: ย่นช่วงวันใบลา -> ลบเ�
   assert.deepEqual(await left(), [`${B}/2`, `${C}/1`]);
 });
 
+await t('รอบ 14: เปลี่ยนประเภทการลาทั้งชุด -> ทุกคาบ + คำขอ + ทะเบียนการลา (สถานะไม่เปลี่ยน) · ไม่แตะแลกคาบ · ครูทั่วไปเรียกไม่ได้', async () => {
+  const A = day(50); const B = day(51);
+  const [r] = await as('ka', 'select public.sub_submit_request($1, $2) j', [{ ...req, date_from: A, date_to: B }, JSON.stringify([row(A, 1, 'ครูข'), row(B, 1, 'ครูค')])]);
+  const id = r.j.id;
+  await sys(`insert into public.sub_records (sub_date, academic_year, term, period, absent_teacher, leave_type, substitute_teacher, source)
+             values ($1, 2569, 2, 2, 'ครูก', 'แลกคาบ', 'ครูข', 'manual'), ($1, 2569, 2, 3, 'ครูก', 'ลากิจ', 'ครูค', 'manual')`, [A]);
+  const [one] = await sys('select id from public.sub_records where request_id = $1 and sub_date = $2', [id, A]);
+  await assert.rejects(as('ka', 'select public.sub_records_set_type($1, $2, true)', [[one.id], 'ลาป่วย']), /permission denied/);
+  await assert.rejects(as('academic', 'select public.sub_records_set_type($1, $2, true)', [[one.id], 'แลกคาบ']), /ประเภทการลาไม่ถูกต้อง/);
+  // เฉพาะที่เลือก
+  const [{ n: n1 }] = await as('academic', 'select public.sub_records_set_type($1, $2, false) n', [[one.id], 'ลาป่วย']);
+  assert.equal(n1, 1);
+  assert.equal((await sys('select leave_type from public.sub_requests where id = $1', [id]))[0].leave_type, 'ลากิจ', 'คำขอยังไม่เปลี่ยน');
+  // ทั้งชุด
+  const [{ n }] = await as('academic', 'select public.sub_records_set_type($1, $2, true) n', [[one.id], 'ลาป่วย']);
+  assert.equal(n, 2, 'คาบ B ของคำขอ + คาบ 3 ที่ไม่มีคำขอแต่อยู่ในช่วงใบลา');
+  const types = (await sys(`select period p, leave_type t from public.sub_records where absent_teacher = 'ครูก' and sub_date between $1 and $2 order by sub_date, period`, [A, B])).map((x) => `${x.p}:${x.t}`);
+  assert.deepEqual(types, ['1:ลาป่วย', '2:แลกคาบ', '3:ลาป่วย', '1:ลาป่วย']);
+  assert.equal((await sys('select leave_type from public.sub_requests where id = $1', [id]))[0].leave_type, 'ลาป่วย');
+  const [lv] = await sys('select leave_type, status from public.sub_leaves where request_id = $1', [id]);
+  assert.deepEqual(lv, { leave_type: 'ลาป่วย', status: 'approved' });
+});
+
 await t('รัน schema.sql ซ้ำได้แม้มีครูสอนแทน 2 ห้องในคาบเดียวกัน (คาบคู่)', async () => {
   await sys(`insert into public.sub_records (sub_date, academic_year, term, period, absent_teacher, substitute_teacher, note, source)
              values ($1, 2569, 2, 3, 'ครูก', 'ครูค', '', 'manual'), ($1, 2569, 2, 3, 'ครูง', 'ครูค', 'คาบคู่ ทดสอบ', 'manual')`, [day(2)]);
