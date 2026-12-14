@@ -39,6 +39,7 @@ export const PAGES = [
   ['assist', 'จัดครูสอนแทน', 'sub-admin', (me) => has(me, 'academic'), true],
   ['records', 'บันทึกด้วยมือ/แก้ไข', 'sub-admin', (me) => has(me, 'academic'), true],
   ['summary', 'สรุปรายครู', 'books', () => true, false],
+  ['timetable', 'ตารางสอน', 'books', () => true, true],
   ['reports', 'รายงาน/พิมพ์', 'books', (me) => has(me, 'academic') || has(me, 'hr') || has(me, 'director'), true],
   ['import', 'นำเข้าตารางสอน', 'setup', (me) => has(me, 'academic'), false],
   ['remind', 'เวลาแจ้งเตือน', 'setup', (me) => has(me, 'academic'), false],
