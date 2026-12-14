@@ -379,6 +379,7 @@ input[type=checkbox], input[type=radio] { accent-color: var(--pen); width: 16px;
 .wl-g .g-tbl tr:last-child td { border-bottom: 0; }
 .wl-g .g-tbl .c { text-align: center; } .wl-g .g-tbl .nowrap { white-space: nowrap; }
 @media (hover: hover) { .wl-g .g-tbl tbody tr:hover td { background: var(--g-hover); } }
+.wl-g .g-tbl tr[data-v] { cursor: pointer; }
 .wl-g .g-over { color: var(--g-bad-fg); font-weight: 700; }
 .wl-g .g-pill.g-approved { background: var(--g-ok-bg); color: var(--g-ok-fg); }
 .wl-g .g-pill.g-pending { background: var(--g-warn-bg); color: var(--g-warn-fg); }

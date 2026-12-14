@@ -1,5 +1,5 @@
 // ฝ่ายวิชาการ/ผู้ดูแล: รายงาน Excel / A4 / Word + พิมพ์บันทึกการสอนแทนแทนครู
-import { $, $$, esc, toast, todayISO, thDate, thDay } from '../util.js';
+import { $, $$, esc, toast, todayISO, thDate, thDay, modal } from '../util.js';
 import { sb, q, settings } from '../db.js';
 import { realTeachers } from '../timetable.js';
 import { leavesRange } from '../leaves.js';
@@ -51,7 +51,7 @@ export async function render(el, ctx) {
     <section class="g-card"><div class="g-card-h"><h3>พิมพ์บันทึกการสอนแทนแทนครู</h3></div>
       <div class="g-pad" style="padding-bottom:0"><p class="g-sub">1 แผ่นต่อครูที่ลา 1 คน 1 วัน · ชื่อและตำแหน่งมาจาก "ข้อมูลของฉัน" ของครูคนนั้น</p></div>
       ${groups.length ? `<div class="g-scroll"><table class="g-tbl"><thead><tr><th><input class="g-chk" type="checkbox" id="rp-all" aria-label="เลือกทั้งหมด"></th><th>วันที่</th><th>ครูที่ลา</th><th>ประเภท</th><th>คาบ</th><th>ข้อมูลครู</th><th></th></tr></thead><tbody>
-        ${groups.map((g, i) => `<tr><td><input class="g-chk rp-pick" type="checkbox" value="${i}" aria-label="เลือกรายการ"></td>
+        ${groups.map((g, i) => `<tr data-v="${i}" title="แตะเพื่อดูการสอนแทน"><td><input class="g-chk rp-pick" type="checkbox" value="${i}" aria-label="เลือกรายการ"></td>
           <td class="nowrap">${esc(thDay(g.date))} ${esc(thDate(g.date))}</td><td>${esc(g.name)}</td><td>${esc(g.leave_type)}</td>
           <td>${g.recs.map((r) => r.period).join(', ')}</td>
           <td>${prof[g.name]?.full_name ? pill('approved', 'มี') : pill('pending', 'ยังไม่กรอก (ใช้ชื่อในตารางสอน)')}</td>
@@ -87,4 +87,21 @@ export async function render(el, ctx) {
   $$('.rp-pick', el).forEach((c) => c.addEventListener('change', sync));
   $('#rp-sel', el)?.addEventListener('click', () => printSubNotes(job(picks())));
   $$('[data-p]', el).forEach((b) => b.addEventListener('click', () => printSubNotes(job([+b.dataset.p]))));
+  // แตะแถว: เปิดดูการสอนแทนที่จัดไว้ของวันนั้น (ดูบนมือถือได้ ไม่ต้องพิมพ์)
+  $$('tr[data-v]', el).forEach((tr) => tr.addEventListener('click', async (e) => {
+    if (e.target.closest('input,button,label')) return;
+    const i = +tr.dataset.v;
+    const g = groups[i];
+    const rows = [...g.recs].sort((a, b) => a.period - b.period).map((r) => {
+      const ack = r.substitute_teacher && 'ack_at' in r
+        ? (r.ack_at ? pill('approved', 'รับทราบแล้ว') : pill('pending', 'รอรับทราบ')) : '';
+      return `<div class="g-row g-subrow"><span class="g-period">คาบ ${esc(r.period)}</span>
+        <div class="g-subinfo"><b>${esc(r.subject || '-')}</b>${r.grade ? ` · ${esc(r.grade)}` : ''}
+          <div>${r.substitute_teacher ? `สอนแทนโดย <b>${esc(r.substitute_teacher)}</b>` : 'ไม่ต้องสอนแทน'} ${ack}</div>
+          ${r.note ? `<div class="g-sub">หมายเหตุ: ${esc(r.note)}</div>` : ''}</div></div>`;
+    }).join('');
+    const ok = await modal(`${thDay(g.date)} ${thDate(g.date)} · ${g.name}`,
+      `<p class="g-sub">${esc(g.leave_type || '')}</p>${rows}`, { okText: 'พิมพ์', cancelText: 'ปิด' });
+    if (ok) printSubNotes(job([i]));
+  }));
 }
